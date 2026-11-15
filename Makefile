@@ -20,7 +20,7 @@ media:
 	python3 tools/build_media.py
 
 # Build the distributable archive: dist/GuildSlots-<version>.zip, unpacked into Interface/AddOns.
-VERSION := $(shell sed -n 's/^## Version: //p' GuildSlots/GuildSlots.toc)
+VERSION := $(shell sed -n 's/^\#\# Version: //p' GuildSlots/GuildSlots.toc)
 zip:
 	mkdir -p dist
 	rm -f dist/GuildSlots-$(VERSION).zip
