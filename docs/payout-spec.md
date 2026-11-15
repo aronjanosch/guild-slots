@@ -123,7 +123,7 @@ Player status: `wait_officer` (PAYREQ sent), `sending` (LOG chunks going out), `
    (including a red report) does not block: the officer decides.
 4. `reject(reqId, reason)`: sends `REJECT`, status `rejected`.
 5. Requests older than their lifetime without a decision become `expired`. Finished requests stay listed
-   (last 50, in `store.requests`, without the account text).
+   (last 50, in `store.requests[guild][me]`, without the account text).
 
 ### Anchors and first-hand knowledge
 
@@ -147,7 +147,7 @@ Player status: `wait_officer` (PAYREQ sent), `sending` (LOG chunks going out), `
 ```
 store.anchors[guild][player] = { anchors, head, time, by }
 store.seen[guild][player]    = { [buyId or payId] = true }
-store.requests               = finished payout requests of this client (last 50)
+store.requests[guild][me]    = finished payout requests of this client (last 50)
 store.payout[guild][player]  = the player's last own request (see Clarifications)
 ```
 

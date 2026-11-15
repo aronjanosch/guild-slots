@@ -44,7 +44,7 @@ Engine.witnessCommit(S) = first 32 hex of Sha256.hex("GS1|WC|" | S)
 - Every `HELLO` carries `commit` = commit of the current secret and `reveal` = the previous secret,
   or `-`.
 - Each client keeps for every other sender the commit of its latest `HELLO`
-  (`store.commits[guild][name] = { commit, time }`).
+  (`{ commit, time }` per name, in memory since milestone 6: `docs/storage-spec.md` section 5).
 - **Player:** a `WIT` counts only when the sender has a known commit (it sent a `HELLO` this client
   heard). `witnessesOnline` counts only such names.
 - **Samples.** Every client keeps a random sample of the `WIT` values it hears from others, to

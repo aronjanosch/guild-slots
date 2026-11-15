@@ -101,6 +101,12 @@ local function create(guild, me)
 	if type(saved.guild) ~= "table" then
 		saved.guild = {}
 	end
+	-- docs/storage-spec.md: age rules for every guild, data of guilds left 60 days ago goes.
+	for _, g in ipairs(Guild.prune(saved.guild, guild, me, now())) do
+		if type(saved.bank) == "table" then
+			saved.bank[g] = nil
+		end
+	end
 	env = {
 		guild = guild,
 		me = me,

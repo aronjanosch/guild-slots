@@ -146,8 +146,8 @@ t.test("a full purchase credits the player and ends done on both sides", functio
 	end
 	t.ok(seenAccount, "account event")
 	-- Both sides finished: the records survive in the store.
-	t.ok(find(o.env.store.purchases, buyId), "officer stored")
-	t.ok(find(p.env.store.purchases, buyId), "player stored")
+	t.ok(find(o.env.store.purchases[GUILD].Olga, buyId), "officer stored")
+	t.ok(find(p.env.store.purchases[GUILD].Pia, buyId), "player stored")
 end)
 
 t.test("grant refusals", function()
@@ -1288,7 +1288,7 @@ t.test("a full payout: officer checks, confirms, the player and a third client h
 	t.eq(table.concat(statuses, ","), "fetching,checking,ready,paid", "officer events")
 	t.eq(events(o, "request")[1].chunks, nil, "no account text in the event")
 	-- The finished request is stored without the account text.
-	local stored = o.env.store.requests[#o.env.store.requests]
+	local stored = o.env.store.requests[GUILD].Olga[#o.env.store.requests[GUILD].Olga]
 	t.eq(stored.reqId, reqId, "stored")
 	t.eq(stored.report.state, nil, "no state stored")
 end)
@@ -2230,7 +2230,7 @@ t.test("each client keeps the commit of every other sender's latest HELLO", func
 	o.session:tick()
 	p.session:tick()
 	flush(w)
-	local commits = o.env.store.commits[GUILD]
+	local commits = o.session:commits()
 	t.eq(commits.Pia.commit, Engine.witnessCommit(p.env.store.secret.S), "Pia's commit")
 	t.eq(commits.Pia.time, w.now, "time")
 	t.eq(commits.Olga, nil, "not the own")
@@ -3052,7 +3052,7 @@ end)
 
 t.test("after a reload a WIT counts only once the sender's commit was heard in this session", function()
 	local w, o, p, others = witnessWorld(LINE_W1, { "Tom", "Uma" })
-	t.ok(p.env.store.commits[GUILD].Olga, "Olga's commit is stored")
+	t.ok(p.session:commits().Olga, "Olga's commit is known")
 	w.now = w.now + 5
 	local p2 = replaceSession(w, p, addSession(w, "Pia", { store = p.env.store }))
 	-- Everyone shows up through a message, but no HELLO was heard since the reload.
@@ -3162,4 +3162,133 @@ t.test("HI: no answer with a low budget, and the own echo is ignored", function(
 	inject(w, "Tom", "HI", {})
 	runFor(w, 9)
 	t.eq(helloCount(w, "Tom"), before, "own HI does not count")
+end)
+
+-- Storage clean-up (docs/storage-spec.md) ------------------------------------------------------
+
+local DAY = 86400
+
+t.test("prune stamps the visit of the current guild and of guilds seen for the first time", function()
+	local store = { witness = { Old = {} } }
+	local dropped = Guild.prune(store, GUILD, "Pia", 1000.5)
+	t.eq(#dropped, 0, "nothing dropped")
+	t.eq(store.visited[GUILD], 1000, "current guild")
+	t.eq(store.visited.Old, 1000, "migration: an unknown guild starts its 60 days now")
+end)
+
+t.test("a guild not visited for 60 days loses everything but the own account and open win", function()
+	local now = 100 * DAY
+	local store = {
+		visited = { Old = now - 60 * DAY, Recent = now - 59 * DAY },
+		accounts = { Old = { Pia = { entries = { "x" } } }, Recent = { Pia = { entries = {} } } },
+		open = { Old = { Pia = { kind = "spin" } } },
+		payout = { Old = { Pia = { status = "paid" } } },
+		anchors = { Old = { Tom = { anchors = 1 } }, Recent = { Tom = { anchors = 1 } } },
+		seen = { Old = { Tom = { abc = true } } },
+		heard = { Old = { Tom = { n = 1 } } },
+		keys = { Old = { Tom = { time = now } } },
+		follow = { Old = { Tom = { snap = {} } } },
+		samples = { Old = {} },
+		witness = { Old = {} },
+		alerts = { Old = {} },
+		purchases = { Old = { Pia = {} } },
+		requests = { Old = { Pia = {} } },
+	}
+	local dropped = Guild.prune(store, GUILD, "Pia", now)
+	t.eq(#dropped, 1, "one guild dropped")
+	t.eq(dropped[1], "Old", "the stale one")
+	t.eq(store.accounts.Old.Pia.entries[1], "x", "account kept")
+	t.eq(store.open.Old.Pia.kind, "spin", "open win kept")
+	for _, key in ipairs({ "payout", "anchors", "seen", "heard", "keys", "follow", "samples", "witness", "alerts", "purchases", "requests" }) do
+		t.eq(store[key].Old, nil, key .. " of the stale guild")
+	end
+	t.ok(store.anchors.Recent.Tom, "a guild visited 59 days ago keeps its data")
+	t.ok(store.accounts.Recent, "and its account")
+end)
+
+t.test("other guilds that are not stale get the 14-day age rules", function()
+	local now = 100 * DAY
+	local store = {
+		visited = { Other = now - DAY },
+		witness = { Other = {
+			{ player = "Tom", kind = "spin", n = 1, g = 0, value = "v", time = now - 15 * DAY },
+			{ player = "Tom", kind = "spin", n = 2, g = 0, value = "v", time = now - DAY },
+		} },
+		alerts = { Other = {
+			{ player = "Tom", code = "omitted", n = 1, g = 0, time = now - 15 * DAY },
+			{ player = "Tom", code = "omitted", n = 2, g = 0, time = now - DAY },
+		} },
+		samples = { Other = {
+			Old = { commit = "c", seen = 1, rows = {}, time = now - 15 * DAY },
+			New = { commit = "c", seen = 1, rows = {}, time = now - DAY },
+		} },
+	}
+	Guild.prune(store, GUILD, "Pia", now)
+	t.eq(#store.witness.Other, 1, "old witness row gone")
+	t.eq(store.witness.Other[1].n, 2, "new one kept")
+	t.eq(#store.alerts.Other, 1, "old alert gone")
+	t.eq(store.samples.Other.Old, nil, "old sample gone")
+	t.ok(store.samples.Other.New, "new sample kept")
+end)
+
+t.test("players of the current guild keep their check data, display data goes after 60 days", function()
+	local now = 100 * DAY
+	local store = {
+		anchors = { [GUILD] = { Tom = { anchors = 1, time = 0 } } },
+		seen = { [GUILD] = { Tom = { abc = true } } },
+		heard = { [GUILD] = { Tom = { n = 1, time = now - 60 * DAY }, Uma = { n = 1, time = now - DAY } } },
+		keys = { [GUILD] = { Tom = { K = "k", time = now - 60 * DAY }, Uma = { K = "k", time = now - DAY } } },
+		follow = { [GUILD] = {
+			Tom = { snap = { n = 1 }, count = 1, entries = { "e" }, base = { n = 0 } },
+			Uma = { snap = { n = 1 }, count = 1, entries = { "e" }, base = { n = 0 } },
+			Vic = { snap = { n = 1 }, count = 1, entries = { "e" }, base = { n = 0 } },
+		} },
+	}
+	Guild.prune(store, GUILD, "Pia", now)
+	t.ok(store.anchors[GUILD].Tom, "anchor kept")
+	t.ok(store.seen[GUILD].Tom.abc, "seen kept")
+	t.ok(store.heard[GUILD].Tom, "heard kept")
+	t.eq(store.keys[GUILD].Tom, nil, "60-day-old ticker key gone")
+	t.ok(store.keys[GUILD].Uma, "fresh key kept")
+	local tom = store.follow[GUILD].Tom
+	t.eq(tom.snap.n, 1, "snapshot kept")
+	t.eq(tom.entries, nil, "entries gone")
+	t.eq(tom.base, nil, "base gone")
+	t.ok(store.follow[GUILD].Uma.entries, "recently heard: entries kept")
+	t.ok(store.follow[GUILD].Vic.entries, "never heard: entries kept")
+end)
+
+t.test("old flat purchase and request lists move to the current guild and character", function()
+	local store = { purchases = { { buyId = "a" } }, requests = { { reqId = "r" } } }
+	Guild.prune(store, GUILD, "Pia", 1000)
+	t.eq(store.purchases[1], nil, "no flat list left")
+	t.eq(store.purchases[GUILD].Pia[1].buyId, "a", "purchase moved")
+	t.eq(store.requests[GUILD].Pia[1].reqId, "r", "request moved")
+end)
+
+t.test("purchases are kept per guild and character", function()
+	local store = {}
+	local w = newWorld()
+	local o = addSession(w, "Olga", { store = store })
+	local p = addSession(w, "Pia")
+	local buyId = assert(o.session:grant("Pia", 100))
+	flush(w)
+	t.ok(find(store.purchases[GUILD].Olga, buyId), "under guild and officer")
+	local other = Guild.new({
+		guild = "Other Guild", me = "Olga", now = function() return w.now end,
+		randomHex = function(n) return string.rep("a", n) end, send = function() return true end,
+		budget = function() return 10 end, isOfficer = function() return true end,
+		line = function() return LINE end, store = store, version = "0.3.0",
+	})
+	t.eq(#other:purchases(), 0, "another guild does not see them")
+end)
+
+t.test("commits are not stored and prune removes old stored ones", function()
+	local w, o, p = funded(100)
+	hello(w, "Pia", { commit = string.rep("a", 32) })
+	t.ok(o.session:liveCommit("Pia"), "heard in this session")
+	t.eq(o.env.store.commits, nil, "not in the store")
+	local store = { commits = { [GUILD] = { Tom = { commit = "c", time = 1 } } } }
+	Guild.prune(store, GUILD, "Pia", 1000)
+	t.eq(store.commits, nil, "removed")
 end)

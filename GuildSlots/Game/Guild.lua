@@ -64,6 +64,7 @@ local OMIT_MARGIN = 0.5 -- seconds a WIT must precede the RES to count as omitte
 local FOLLOW_STEPS = 8 -- followed ledger entries applied per tick()
 local FOLLOW_QUEUE = 50 -- followed messages waiting per player
 local FOLLOW_ENTRIES = 3000 -- entries an officer keeps per followed account
+local STALE_AGE = 60 * 86400 -- seconds after which unvisited guilds and display data of silent players go
 local REASONS = { declined = true, mismatch = true, expired = true, busy = true, too_large = true, bad_log = true }
 
 -- Seconds a payout request lives: 300 + 1.2 per LOG chunk once the number is known.
@@ -96,6 +97,11 @@ local function subtable(t, key)
 		t[key] = v
 	end
 	return v
+end
+
+-- store[key][guild][me]: the purchase and request history of one character in one guild.
+local function ownList(self, key)
+	return subtable(subtable(subtable(self.store, key), self.guild), self.me)
 end
 
 -- The public fields of a purchase record, as purchases() and the store hold them.
@@ -138,6 +144,140 @@ local function newerVersion(a, b)
 	return false
 end
 
+-- Age rules (docs/witness-spec.md, docs/follow-spec.md), shared by the session of the current
+-- guild and Guild.prune for the others.
+
+-- Witness rows younger than 14 days, at most WITNESS_KEEP, oldest first.
+local function freshWitnessRows(list, now)
+	local kept = {}
+	for _, row in ipairs(list) do
+		if type(row) == "table" and type(row.time) == "number" and now - row.time < WITNESS_AGE
+			and type(row.player) == "string" and type(row.value) == "string" and type(row.n) == "number"
+			and type(row.g) == "number" and (row.kind == "spin" or row.kind == "gam") then
+			kept[#kept + 1] = row
+		end
+	end
+	local out = {}
+	for i = math.max(1, #kept - WITNESS_KEEP + 1), #kept do
+		out[#out + 1] = kept[i]
+	end
+	return out
+end
+
+-- Alerts younger than 14 days, at most ALERT_KEEP, oldest first.
+local function freshAlerts(list, now)
+	local kept = {}
+	for _, a in ipairs(list) do
+		if type(a) == "table" and type(a.time) == "number" and now - a.time < WITNESS_AGE and type(a.player) == "string"
+			and type(a.code) == "string" and type(a.n) == "number" and type(a.g) == "number" then
+			kept[#kept + 1] = a
+		end
+	end
+	while #kept > ALERT_KEEP do
+		table.remove(kept, 1)
+	end
+	return kept
+end
+
+-- Drops sample reservoirs older than 14 days, in place.
+local function pruneSamples(samples, now)
+	local function fresh(r)
+		return type(r) == "table" and type(r.time) == "number" and now - r.time < WITNESS_AGE
+			and type(r.rows) == "table" and type(r.seen) == "number" and type(r.commit) == "string"
+	end
+	for name, res in pairs(samples) do
+		if type(res) == "table" and not fresh(res.old) then
+			res.old = nil
+		end
+		if not fresh(res) then
+			samples[name] = type(res) == "table" and res.old or nil
+		end
+	end
+end
+
+-- Storage clean-up (docs/storage-spec.md) ------------------------------------------------------
+
+-- Per-guild tables of the store. KEEP: what a guild not visited for 60 days still keeps.
+local GUILD_TABLES = {
+	"accounts", "open", "payout", "purchases", "requests", "heard", "seen", "anchors", "keys", "follow",
+	"samples", "witness", "alerts",
+}
+local KEEP = { accounts = true, open = true }
+
+-- Moves an old flat list (one array for every guild and character) under guild and me.
+local function migrateList(store, key, guild, me)
+	local v = store[key]
+	if type(v) == "table" and v[1] ~= nil then
+		store[key] = { [guild] = { [me] = v } }
+	end
+end
+
+-- Runs before a session for `guild` is created. Returns the names of the guilds whose data was
+-- dropped because they were not visited for 60 days (Main drops their bank books too).
+function Guild.prune(store, guild, me, now)
+	local today = floor(now)
+	migrateList(store, "purchases", guild, me)
+	migrateList(store, "requests", guild, me)
+	store.commits = nil
+	local visited = subtable(store, "visited")
+	visited[guild] = today
+	local guilds = {}
+	for _, key in ipairs(GUILD_TABLES) do
+		if type(store[key]) == "table" then
+			for g in pairs(store[key]) do
+				guilds[g] = true
+			end
+		end
+	end
+	local dropped = {}
+	for g in pairs(guilds) do
+		if g ~= guild then
+			if type(visited[g]) ~= "number" then
+				visited[g] = today
+			end
+			if now - visited[g] >= STALE_AGE then
+				for _, key in ipairs(GUILD_TABLES) do
+					if not KEEP[key] and type(store[key]) == "table" then
+						store[key][g] = nil
+					end
+				end
+				dropped[#dropped + 1] = g
+			else
+				if type(store.witness) == "table" and type(store.witness[g]) == "table" then
+					store.witness[g] = freshWitnessRows(store.witness[g], now)
+				end
+				if type(store.alerts) == "table" and type(store.alerts[g]) == "table" then
+					store.alerts[g] = freshAlerts(store.alerts[g], now)
+				end
+				if type(store.samples) == "table" and type(store.samples[g]) == "table" then
+					pruneSamples(store.samples[g], now)
+				end
+			end
+		end
+	end
+	sort(dropped)
+	-- Players of the current guild: display data goes after 60 days, check data stays.
+	local keys = type(store.keys) == "table" and store.keys[guild]
+	if type(keys) == "table" then
+		for name, k in pairs(keys) do
+			if type(k) ~= "table" or (type(k.time) == "number" and now - k.time >= STALE_AGE) then
+				keys[name] = nil
+			end
+		end
+	end
+	local follow = type(store.follow) == "table" and store.follow[guild]
+	local heard = type(store.heard) == "table" and store.heard[guild]
+	if type(follow) == "table" and type(heard) == "table" then
+		for name, rec in pairs(follow) do
+			local h = heard[name]
+			if type(rec) == "table" and type(h) == "table" and type(h.time) == "number" and now - h.time >= STALE_AGE then
+				rec.entries, rec.base = nil, nil
+			end
+		end
+	end
+	return dropped
+end
+
 -- Session ------------------------------------------------------------------------------------
 
 function Guild.new(env)
@@ -177,12 +317,11 @@ function Guild.new(env)
 		alertsIn = {}, -- reqId -> { { by, player, code, n, g, time }, … } ALERT messages heard
 		alertOut = {}, -- ALERT batches waiting for their delay: { reqId, player, due, until, rows }
 		witSent = {}, -- "player|kind|n|g" -> time the own WIT for that request went out
+		commitList = {}, -- name -> { commit, time } of the latest HELLO of every other sender
 	}, Session)
 
 	local accounts = subtable(subtable(self.store, "accounts"), self.guild)
 	self.account = accounts[self.me]
-	subtable(self.store, "purchases")
-	subtable(self.store, "requests")
 	self:restorePayout()
 
 	local entries = self.account and self.account.entries
@@ -251,7 +390,7 @@ function Session:knownBuyId(buyId, role)
 	if self:findOpen(buyId, role) then
 		return true
 	end
-	for _, p in ipairs(self.store.purchases) do
+	for _, p in ipairs(ownList(self, "purchases")) do
 		if p.buyId == buyId and (not role or p.role == role) then
 			return true
 		end
@@ -268,7 +407,7 @@ function Session:finish(p, status, code)
 			break
 		end
 	end
-	local list = self.store.purchases
+	local list = ownList(self, "purchases")
 	list[#list + 1] = publicCopy(p)
 	while #list > KEEP_PURCHASES do
 		table.remove(list, 1)
@@ -727,18 +866,9 @@ function Session:initWitness()
 	if type(list) ~= "table" then
 		return
 	end
-	local kept = {}
-	for _, row in ipairs(list) do
-		if type(row) == "table" and type(row.time) == "number" and now - row.time < WITNESS_AGE
-			and type(row.player) == "string" and type(row.value) == "string" and type(row.n) == "number"
-			and type(row.g) == "number" and (row.kind == "spin" or row.kind == "gam") then
-			kept[#kept + 1] = row
-		end
-	end
-	local out = {}
-	for i = math.max(1, #kept - WITNESS_KEEP + 1), #kept do
-		out[#out + 1] = kept[i]
-		self.witIndex[witKey(kept[i].player, kept[i].kind, kept[i].n, kept[i].g)] = kept[i]
+	local out = freshWitnessRows(list, now)
+	for _, row in ipairs(out) do
+		self.witIndex[witKey(row.player, row.kind, row.n, row.g)] = row
 	end
 	all[self.guild] = out
 end
@@ -779,10 +909,11 @@ function Session:revealed()
 end
 
 -- Commits ------------------------------------------------------------------------------------
--- store.commits[guild][name] = { commit, time } of the latest HELLO of every other sender.
+-- In memory only (docs/storage-spec.md section 5): name -> { commit, time } of the latest HELLO of
+-- every other sender in this session.
 
 function Session:commits()
-	return subtable(subtable(self.store, "commits"), self.guild)
+	return self.commitList
 end
 
 -- The commit of a name heard in this session, or nil. Only such a name is a witness (its WIT
@@ -1419,7 +1550,7 @@ function Session:knownReqId(reqId)
 	if self:findReq(reqId) then
 		return true
 	end
-	for _, r in ipairs(self.store.requests) do
+	for _, r in ipairs(ownList(self, "requests")) do
 		if r.reqId == reqId then
 			return true
 		end
@@ -1438,7 +1569,7 @@ function Session:setReq(r, status, code)
 				break
 			end
 		end
-		local list = self.store.requests
+		local list = ownList(self, "requests")
 		list[#list + 1] = requestCopy(r)
 		while #list > KEEP_REQUESTS do
 			table.remove(list, 1)
@@ -1771,7 +1902,7 @@ end
 
 function Session:requests()
 	local list = {}
-	for _, r in ipairs(self.store.requests) do
+	for _, r in ipairs(ownList(self, "requests")) do
 		list[#list + 1] = requestCopy(r)
 	end
 	for _, r in ipairs(self.reqs) do
@@ -2451,39 +2582,12 @@ function Session:heardAlerts(reqId)
 	return out
 end
 
--- At creation: alerts, samples and commits older than 14 days go.
+-- At creation: alerts and samples older than 14 days go.
 function Session:cleanFollow()
 	local now = self.env.now()
-	local alerts, kept = self:alertList(), {}
-	for _, a in ipairs(alerts) do
-		if type(a) == "table" and type(a.time) == "number" and now - a.time < WITNESS_AGE and type(a.player) == "string"
-			and type(a.code) == "string" and type(a.n) == "number" and type(a.g) == "number" then
-			kept[#kept + 1] = a
-		end
-	end
-	while #kept > ALERT_KEEP do
-		table.remove(kept, 1)
-	end
+	local kept = freshAlerts(self:alertList(), now)
 	self.store.alerts[self.guild] = kept
-	local function fresh(r)
-		return type(r) == "table" and type(r.time) == "number" and now - r.time < WITNESS_AGE
-			and type(r.rows) == "table" and type(r.seen) == "number" and type(r.commit) == "string"
-	end
-	local samples = self:samples()
-	for name, res in pairs(samples) do
-		if type(res) == "table" and not fresh(res.old) then
-			res.old = nil
-		end
-		if not fresh(res) then
-			samples[name] = type(res) == "table" and res.old or nil
-		end
-	end
-	local commits = self:commits()
-	for name, c in pairs(commits) do
-		if type(c) ~= "table" or type(c.time) ~= "number" or now - c.time >= WITNESS_AGE then
-			commits[name] = nil
-		end
-	end
+	pruneSamples(self:samples(), now)
 end
 
 -- Presence -----------------------------------------------------------------------------------
@@ -2732,7 +2836,7 @@ end
 
 function Session:purchases()
 	local list = {}
-	for _, p in ipairs(self.store.purchases) do
+	for _, p in ipairs(ownList(self, "purchases")) do
 		list[#list + 1] = publicCopy(p)
 	end
 	for _, p in ipairs(self.open) do

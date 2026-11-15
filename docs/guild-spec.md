@@ -152,7 +152,7 @@ session:lastSpin(player) -> { n =, head =, time = } or nil      what this client
 
 ```
 store.accounts[guild][player] = { entries = { text, text, … } }      the own account, entry text forms
-store.purchases = { … }                                              finished and failed purchases of this client (keep the last 100)
+store.purchases[guild][me] = { … }                                   finished and failed purchases of this client (keep the last 100)
 store.heard[guild][player] = { n =, head =, time = }                 only kept when the listener is an officer
 store.keys[guild][player] = { K =, line =, time = }                  guild ticker: key and rules of the last purchase heard (200 players)
 ```
