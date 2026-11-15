@@ -4,8 +4,8 @@
     python3 tools/build_media.py      (or: make media)
 
 design/gildenslots-v2/teile/*.png -> GuildSlots/Media/Art/*.tga (32-bit BGRA, uncompressed,
-origin bottom left, same power-of-two size as the PNG). The client reads TGA and BLP; PNG is
-not confirmed for the Forever client. Fonts and their licence are copied to
+origin bottom left, same power-of-two size as the PNG unless MAX_SIZE below caps it). The client
+reads TGA and BLP; PNG is not confirmed for the Forever client. Fonts and their licence are copied to
 GuildSlots/Media/Fonts/. The output is deterministic: the same input gives the same bytes.
 
 Parts the add-on does not use are skipped (SKIP below); everything else is converted.
@@ -26,6 +26,11 @@ FONT_OUT = os.path.join(ROOT, "GuildSlots", "Media", "Fonts")
 
 # Delivered but not drawn by the add-on (no scroll bars, no check boxes, no drop-downs).
 SKIP = {"icon_check", "icon_chevron_down", "scroll_thumb"}
+
+# Parts drawn much smaller than delivered, scaled down to keep the add-on small (uncompressed
+# TGA costs 4 bytes per pixel). Symbols are 256 x 256 but shown in a 96 x 96 cell, 120 x 120 at
+# most (free-game intro); 128 keeps them sharp at UI scale 1. Prefix -> largest edge.
+MAX_SIZE = {"symbol_": 128}
 FONTS = [
     "ArchivoNarrow-Bold.ttf",
     "ArchivoNarrow-Medium.ttf",
@@ -71,6 +76,10 @@ def main():
         w, h = img.size
         if not (power_of_two(w) and power_of_two(h)):
             sys.exit(f"{name}: {w} x {h} is not a power of two")
+        for prefix, edge in MAX_SIZE.items():
+            if stem.startswith(prefix) and max(w, h) > edge:
+                f = max(w, h) // edge
+                img = img.resize((w // f, h // f), Image.Resampling.LANCZOS)
         write_tga(img, os.path.join(ART_OUT, stem + ".tga"))
         wanted.add(stem + ".tga")
     # Drop files of parts that were removed or skipped since the last run.
