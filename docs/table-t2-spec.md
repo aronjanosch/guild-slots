@@ -192,8 +192,9 @@ return of 0.92 .. 0.96 of the price.
 
 Not in guild mode: there is no buy button and the guild game has no `buy()`. At security level
 0 a player's client knows its own purchase key and can compute every coming series in advance,
-so it could buy only the good ones. Bought series stay solo until witnesses exist that make a
-series unknown before it is paid for.
+so it could buy only the good ones. Witnessed mode would make a series unknown before it is paid
+for, but the bonus buy stays solo by decision: it is a convenience feature, many well-known slots
+have none, and securing a 64 × stake purchase through witnesses is not worth the protocol work.
 
 ## Clarifications
 
