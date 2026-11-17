@@ -2767,7 +2767,7 @@ local function build()
 			message(line, Theme.tones.win)
 			refresh()
 		end,
-		allowSelf = function() return db.selfTest == true end,
+		allowSelf = function() return ns.Main ~= nil and ns.Main.selfTestOn() end,
 		guildMode = function() return S.mode == "guild" end,
 	})
 	buildSessionPanel(f)

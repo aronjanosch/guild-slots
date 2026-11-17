@@ -403,6 +403,7 @@ end
 C_AddOns = {
 	GetAddOnMetadata = function(name, field)
 		check(type(name) == "string" and type(field) == "string", "GetAddOnMetadata: bad arguments")
+		if field == "Version" and stub.version then return stub.version end -- a test's override
 		local fh = io.open(name .. "/" .. name .. ".toc")
 		if not fh then return nil end
 		local value

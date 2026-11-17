@@ -15,3 +15,6 @@ One character is enough. Restart the client first (new file in the TOC), then
 6. **Old data.** Log in with a character in the guild that played before this version: the
    balance, the purchase list in the officer window (Tokens tab) and the payout history are still
    there. No Lua error at login.
+7. **Self-test switch.** With the TOC version `0.11.0-dev` the officer window shows "Test only" as
+   before. Change the version in `GuildSlots.toc` to `0.11.0` and restart the client: the switch
+   and its hint are gone, and granting tokens to yourself is refused. Set `-dev` back afterwards.

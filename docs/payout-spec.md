@@ -215,4 +215,6 @@ Officers are trusted in version 1 (design, section 13). These follow from that a
 - A checking officer whose newest anchor is older than a later payout does not notice when the
   player hides that payout. `OSYNC` narrows this, it does not close it.
 - With the self-test switch an officer can grant tokens to and pay out themself. The switch is
-  for testing with one character and should be removed or clearly marked before a release.
+  for testing with one character: it is shown and counts only in a development build (TOC version
+  ending in `-dev`), and `make zip` refuses to package such a build. The switch is a local
+  setting, so a modified client can still turn it on.

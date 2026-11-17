@@ -193,6 +193,20 @@ local function officerFlow(locale, unknown)
 	O.line:SetFocus()
 	assert(O.line._highlighted, "focus selects the line")
 
+	-- A release build (no "-dev") hides the self-test switch, and a saved switch does not count.
+	assert(O.selfTest:IsShown() and O.selfHint:IsShown(), "dev build: switch shown")
+	stub.version = "0.11.0"
+	GuildSlotsDB.selfTest = true
+	O.frame:Hide()
+	O.frame:Show()
+	assert(not O.selfTest:IsShown() and not O.selfHint:IsShown(), "release build: switch hidden")
+	assert(ns.Main.selfTestOn() == false, "release build: saved switch does not count")
+	stub.version = nil
+	GuildSlotsDB.selfTest = false
+	O.frame:Hide()
+	O.frame:Show()
+	assert(O.selfTest:IsShown(), "dev build again")
+
 	-- Grant to self is refused without self test.
 	assert(#O.onlineRows >= 1 and O.onlineRows[1]:IsShown(), "online list has a row")
 	O.onlineRows[1]:Click()

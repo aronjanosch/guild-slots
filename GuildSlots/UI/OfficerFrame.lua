@@ -394,7 +394,10 @@ function OfficerFrame.refresh()
 			end
 		end
 		W.noPurchases:SetShown(#list == 0)
-		W.selfTest:setSelected(GuildSlotsDB and GuildSlotsDB.selfTest == true)
+		local dev = main().devBuild()
+		W.selfTest:SetShown(dev)
+		W.selfHint:SetShown(dev)
+		W.selfTest:setSelected(main().selfTestOn())
 		fillDeposits(s)
 		updateRate()
 	else
@@ -559,8 +562,8 @@ local function buildGrant(parent)
 	end, { size = fs.small })
 	Skin.rect(W.selfTest, part, G.selfTest)
 	W.selfTest.label:SetText(L.SELF_TEST)
-	local hint = wrapped(part, G.selfHint, c.muted, fs.label)
-	hint:SetText(L.SELF_TEST_HINT)
+	W.selfHint = wrapped(part, G.selfHint, c.muted, fs.label)
+	W.selfHint:SetText(L.SELF_TEST_HINT)
 
 	-- Recent purchases with status badges.
 	heading(part, G.purchasesHead, L.PURCHASES)

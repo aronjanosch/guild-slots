@@ -66,11 +66,22 @@ function Main.version()
 	return v
 end
 
+-- A development build: the TOC version ends in "-dev". Only such a build offers the self-test
+-- switch (docs/payout-spec.md, Known limits); `make zip` refuses to package one.
+function Main.devBuild()
+	return Main.version():find("%-dev$") ~= nil
+end
+
+-- The self-test switch is on and counts (development builds only).
+function Main.selfTestOn()
+	return Main.devBuild() and db().selfTest == true
+end
+
 -- The session reads env.allowSelf on every grant and BUY1, so this takes effect at once.
 function Main.setSelfTest(on)
 	db().selfTest = on and true or false
 	if env then
-		env.allowSelf = db().selfTest
+		env.allowSelf = Main.selfTestOn()
 	end
 end
 
@@ -119,7 +130,7 @@ local function create(guild, me)
 		store = saved.guild,
 		version = Main.version(),
 		onEvent = onEvent,
-		allowSelf = saved.selfTest == true,
+		allowSelf = Main.selfTestOn(),
 	}
 	session = Guild.new(env)
 end
