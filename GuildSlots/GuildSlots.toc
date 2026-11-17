@@ -41,5 +41,6 @@ UI\Cashout.lua
 UI\SlotFrame.lua
 UI\Payouts.lua
 UI\OfficerFrame.lua
+UI\MinimapButton.lua
 
 Main.lua

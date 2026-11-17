@@ -81,6 +81,10 @@ function Object:SetHeight(h) check(isNum(h), "SetHeight needs a number"); self._
 function Object:GetWidth() return self._w end
 function Object:GetHeight() return self._h end
 function Object:GetSize() return self._w, self._h end
+-- Only the minimap has a known place on screen; other frames report none.
+function Object:GetCenter() return self._cx, self._cy end
+function Object:GetEffectiveScale() return 1 end
+function Object:SetHighlightTexture(t) check(type(t) == "string", "SetHighlightTexture needs a path") end
 
 function Object:SetPoint(point, rel, relPoint, x, y)
 	check(POINTS[point], "SetPoint: bad point " .. tostring(point))
@@ -351,6 +355,14 @@ function GameTooltip:SetText(t)
 	check(type(t) == "string", "GameTooltip:SetText: bad text")
 	if stub.tooltip then stub.tooltip.text = t end
 end
+function GameTooltip:AddLine(t)
+	check(type(t) == "string", "GameTooltip:AddLine: bad text")
+	if stub.tooltip then stub.tooltip.lines = (stub.tooltip.lines or 0) + 1 end
+end
+Minimap = new("Frame", "Minimap", nil)
+Minimap._w, Minimap._h, Minimap._cx, Minimap._cy = 140, 140, 1000, 700
+stub.cursor = { 0, 0 }
+function GetCursorPosition() return stub.cursor[1], stub.cursor[2] end
 GameFontNormal = new("Font", nil, nil)
 SOUNDKIT = {
 	IG_MAINMENU_OPTION_CHECKBOX_ON = 856, IG_MAINMENU_OPEN = 850, U_CHAT_SCROLL_BUTTON = 1115,

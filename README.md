@@ -18,7 +18,7 @@ rounds. Rules and pays: [docs/table-t2-spec.md](docs/table-t2-spec.md); the T3 s
 [docs/table-t3-spec.md](docs/table-t3-spec.md). Solo plays T3; a guild account plays the table
 of its purchase line (T2, 95.0 %, stays playable for accounts bought under it).
 
-`/gs` opens the window. `/gs demo` makes the next solo spin a free-game round.
+`/gs` or the minimap button opens the window (`/gs minimap` hides the button). `/gs demo` makes the next solo spin a free-game round.
 
 Next to the spin button: **Auto** (on/off: rounds roll by themselves and pause on a win for take
 or gamble) and **Turbo** (shorter

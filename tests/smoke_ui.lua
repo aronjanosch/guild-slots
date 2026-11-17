@@ -927,6 +927,32 @@ local function scenario(locale, lean)
 	settle()
 	shownMatches("demo round")
 
+	-- Minimap button: created at login, left click toggles the window, dragging moves it around
+	-- the edge, /gs minimap hides and shows it.
+	local MB = ns.MinimapButton
+	MB.update()
+	local b = assert(MB.widget, "minimap button created")
+	assert(b:IsShown(), "shown by default")
+	local shown = W.frame:IsShown()
+	b:Click("LeftButton")
+	assert(W.frame:IsShown() ~= shown, "left click toggles the window")
+	b:Click("LeftButton")
+	b:GetScript("OnEnter")(b)
+	assert(stub.tooltip and stub.tooltip.text == L.TITLE and stub.tooltip.lines >= 2, "tooltip")
+	b:GetScript("OnLeave")(b)
+	stub.cursor = { 1000, 800 } -- straight above the minimap centre
+	b:GetScript("OnDragStart")(b)
+	b:GetScript("OnUpdate")(b, 0.1)
+	b:GetScript("OnDragStop")(b)
+	assert(b:GetScript("OnUpdate") == nil, "drag ended")
+	assert(math.abs(GuildSlotsDB.minimap.angle - 90) < 1e-9, "dragged to the top")
+	local _, _, _, x, y = b:GetPoint(1)
+	assert(math.abs(x) < 1e-9 and math.abs(y - 80) < 1e-9, "placed on the edge at the top")
+	stub.slash("/gs", "minimap")
+	assert(not b:IsShown() and GuildSlotsDB.minimap.hide == true, "/gs minimap hides it")
+	stub.slash("/gs", "minimap")
+	assert(b:IsShown(), "and shows it again")
+
 	assert(#stub.blocked == 0, "protected call outside a hardware event")
 	local unknown = {}
 	for k in pairs(stub.unknown) do unknown[#unknown + 1] = k end

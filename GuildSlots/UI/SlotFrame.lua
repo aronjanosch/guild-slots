@@ -3127,6 +3127,10 @@ local function slash(msg)
 		db.pos = nil
 		if W.frame then applyPosition() end
 		chat(L.RESET_DONE)
+	elseif msg == "minimap" then
+		if ns.MinimapButton then
+			chat(ns.MinimapButton.toggle() and L.MINIMAP_ON or L.MINIMAP_OFF)
+		end
 	else
 		chat(L.HELP)
 	end

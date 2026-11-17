@@ -74,3 +74,17 @@ function Layout.staircase(rows, g)
 	to(g.xOut, y)
 	return segs
 end
+
+-- Minimap button (UI/MinimapButton.lua). The angle is in degrees, counter-clockwise from the
+-- right (east), as WoW's offsets run: x to the right, y upwards from the minimap centre.
+local atan2 = math.atan2 or math.atan
+
+function Layout.minimapOffset(angle, radius)
+	local a = math.rad(angle)
+	return math.cos(a) * radius, math.sin(a) * radius
+end
+
+-- The angle of a point (dx, dy) from the minimap centre, 0 <= angle < 360.
+function Layout.minimapAngle(dx, dy)
+	return math.deg(atan2(dy, dx)) % 360
+end

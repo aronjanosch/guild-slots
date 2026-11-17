@@ -51,3 +51,15 @@ t.test("fallback staircase: axis-parallel segments through the reel borders", fu
 		t.ok(seg[1] == seg[3] or seg[2] == seg[4], "axis-parallel")
 	end
 end)
+
+t.test("minimap button: angle and offset are inverse, angles wrap into 0 .. 360", function()
+	local x, y = Layout.minimapOffset(0, 80)
+	t.near(x, 80, 1e-9, "east x") t.near(y, 0, 1e-9, "east y")
+	x, y = Layout.minimapOffset(90, 80)
+	t.near(x, 0, 1e-9, "north x") t.near(y, 80, 1e-9, "north y")
+	t.near(Layout.minimapAngle(0, -5), 270, 1e-9, "south")
+	t.near(Layout.minimapAngle(-3, 0), 180, 1e-9, "west")
+	for _, a in ipairs({ 0, 45, 135, 200, 315 }) do
+		t.near(Layout.minimapAngle(Layout.minimapOffset(a, 80)), a, 1e-9, "round trip " .. a)
+	end
+end)
