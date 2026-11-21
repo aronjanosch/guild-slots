@@ -40,11 +40,11 @@ jobs:
       - name: Run guild bank smoke test
         run: luajit tests/smoke_bank.lua
 
-      - name: Regenerate test vectors and check for drift
+      - name: Regenerate test vectors (T1, T2, T3) and check for drift
         run: |
           if [ -f tools/ref/gen_vectors.py ]; then
             python3 tools/ref/gen_vectors.py
-            git diff --exit-code tests/vectors.lua
+            git diff --exit-code tests/vectors.lua tests/vectors_t2.lua tests/vectors_t3.lua
           else
             echo "tools/ref/gen_vectors.py not present, skipping"
           fi
