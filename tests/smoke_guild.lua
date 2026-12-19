@@ -647,6 +647,10 @@ local function tablesFlow(locale, unknown)
 	spinOnce()
 	assert(onStrips(T3), "T3 strips in guild mode after the T3 purchase")
 	assert(rtpShown(T3), "paytable follows the account: 92 %")
+	-- /gs status prints 4 diagnostic lines cleanly without errors.
+	local beforeChat = #stub.chat
+	stub.slash("/gs", "status")
+	assert(#stub.chat >= beforeChat + 4, "/gs status printed diagnostics")
 	assert(#stub.blocked == 0, "protected call outside a hardware event: " .. tostring(stub.blocked[1]))
 	unknownMethods(stub, unknown)
 end

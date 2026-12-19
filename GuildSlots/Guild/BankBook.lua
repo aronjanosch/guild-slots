@@ -159,14 +159,14 @@ function BankBook.release(book, buyId)
 	return true
 end
 
--- A grant went through: the deposit stays handled for good. Returns true when one was found.
+-- A grant went through: the deposit stays handled for good. Returns true and the record when found.
 function BankBook.settle(book, buyId)
 	local r = withBuy(book, buyId)
 	if not r then
 		return false
 	end
 	r.buys[buyId] = nil
-	return true
+	return true, r
 end
 
 -- buyIds of the grants still running.

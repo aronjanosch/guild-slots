@@ -204,7 +204,8 @@ end
 
 local function statusLabel(p)
 	if p.status == "failed" then
-		return string.format(L.P_failed, tostring(p.code or "?"))
+		local reason = p.code and rawget(L, "P_CODE_" .. tostring(p.code)) or tostring(p.code or "?")
+		return string.format(L.P_failed, reason)
 	end
 	return lookup("P_", p.status)
 end
@@ -365,11 +366,16 @@ function OfficerFrame.refresh()
 
 	if officer then
 		local online = s:online()
+		local ownVersion = main().version()
 		for i, row in ipairs(W.onlineRows) do
 			local o = online[i]
 			if o then
 				row.name = o.name
-				row.label:SetText(o.name)
+				if o.version and ownVersion and o.version ~= ownVersion then
+					row.label:SetText(o.name .. " |cffffc857(" .. o.version .. ")|r")
+				else
+					row.label:SetText(o.name)
+				end
 				row:setSelected(o.name == trim(W.player:GetText()))
 				row:Show()
 			else

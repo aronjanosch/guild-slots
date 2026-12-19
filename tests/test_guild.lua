@@ -39,7 +39,7 @@ local function addSession(w, name, opts)
 			return true
 		end,
 		budget = function() return w.budget end,
-		isOfficer = function(n) return w.officers[n] == true end,
+		isOfficer = opts.isOfficer or function(n) return w.officers[n] == true end,
 		line = function()
 			if opts.line ~= nil then
 				return opts.line or nil
@@ -257,16 +257,19 @@ t.test("a wrong seed in BUY3 fails the purchase with bad_commit", function()
 	t.eq(sentTypes(w, "Pia"), "BUY2", "no second BUY2")
 end)
 
-t.test("differing settings lines fail on the player side without a reply", function()
+t.test("differing settings lines fail on the player side and notify the officer via BUYERR", function()
 	local w = newWorld()
 	local o = addSession(w, "Olga")
 	local p = addSession(w, "Pia", { line = "GSLOTS1;L=0;E=10,50" })
 	local buyId = assert(o.session:grant("Pia", 100))
 	flush(w)
-	t.eq(sentTypes(w), "BUY1", "no BUY2")
+	t.eq(sentTypes(w), "BUY1,BUYERR", "BUYERR instead of BUY2")
 	local rec = find(p.session:purchases(), buyId)
-	t.eq(rec.status, "failed", "failed")
-	t.eq(rec.code, "settings_differ", "code")
+	t.eq(rec.status, "failed", "player failed")
+	t.eq(rec.code, "settings_differ", "player code")
+	local orec = find(o.session:purchases(), buyId)
+	t.eq(orec.status, "failed", "officer failed immediately")
+	t.eq(orec.code, "settings_differ", "officer code")
 	-- Without any line on the player side.
 	local w2 = newWorld()
 	local o2 = addSession(w2, "Olga")
@@ -274,6 +277,7 @@ t.test("differing settings lines fail on the player side without a reply", funct
 	local id2 = assert(o2.session:grant("Pia", 100))
 	flush(w2)
 	t.eq(find(p2.session:purchases(), id2).code, "no_settings", "no line")
+	t.eq(find(o2.session:purchases(), id2).code, "no_settings", "officer sees no_settings")
 end)
 
 t.test("a player with an open purchase refuses a second one as busy", function()
@@ -3291,4 +3295,143 @@ t.test("commits are not stored and prune removes old stored ones", function()
 	local store = { commits = { [GUILD] = { Tom = { commit = "c", time = 1 } } } }
 	Guild.prune(store, GUILD, "Pia", 1000)
 	t.eq(store.commits, nil, "removed")
+end)
+
+-- Safety, cold-start notices, crash-desync guard and cross-officer sync -------------------------
+
+t.test("cold-start BUY1 without settings warns the player without replying, stale BUY1 warns once per hash", function()
+	local w = newWorld()
+	local o = addSession(w, "Olga")
+	-- Fresh client: has no settings line yet, so Roster.isOfficer returns false for everyone.
+	local p = addSession(w, "Pia", { line = false, isOfficer = function() return false end })
+	local id = assert(o.session:grant("Pia", 100))
+	flush(w)
+	t.eq(sentTypes(w, "Pia"), "", "no reply when sender cannot be verified")
+	local need = 0
+	for _, e in ipairs(p.events) do
+		if e[1] == "notice" and e[2].kind == "need_settings" and e[2].from == "Olga" then
+			need = need + 1
+		end
+	end
+	t.eq(need, 1, "one need_settings notice")
+	-- Stale settings: any officer's BUY1 with another lineHash warns once per hash.
+	local w2 = newWorld()
+	local o2 = addSession(w2, "Olga")
+	local tim = addSession(w2, "Tim", { line = "GSLOTS1;L=0;E=10,50" })
+	assert(o2.session:grant("Pia", 100))
+	flush(w2)
+	assert(o2.session:grant("Uma", 100))
+	flush(w2)
+	local stale = 0
+	for _, e in ipairs(tim.events) do
+		if e[1] == "notice" and e[2].kind == "settings_stale" then
+			stale = stale + 1
+		end
+	end
+	t.eq(stale, 1, "settings_stale raised once for the new hash")
+end)
+
+t.test("BUYERR from a wrong sender or unknown buyId is ignored", function()
+	local w = newWorld()
+	local o = addSession(w, "Olga")
+	local buyId = assert(o.session:grant("Pia", 100))
+	flush(w)
+	inject(w, "Tim", "BUYERR", { buyId = buyId, reason = "busy" })
+	t.eq(find(o.session:purchases(), buyId).status, "wait_nonce", "wrong sender ignored")
+	inject(w, "Pia", "BUYERR", { buyId = "000000000000dead", reason = "busy" })
+	t.eq(find(o.session:purchases(), buyId).status, "wait_nonce", "unknown buyId ignored")
+	inject(w, "Pia", "BUYERR", { buyId = buyId, reason = "busy" })
+	t.eq(find(o.session:purchases(), buyId).status, "failed", "matching player ends purchase")
+	t.eq(find(o.session:purchases(), buyId).code, "busy", "reason preserved")
+end)
+
+t.test("crash rollback: OSYNC on HI locks a behind-anchor account as desynced", function()
+	local w, o, p = payWorld()
+	play(w, p, 5)
+	-- Snapshot Pia's store before a payout (simulates a client crash rolling back SavedVariables).
+	local oldEntries = {}
+	for i, e in ipairs(account(p, "Pia").entries) do oldEntries[i] = e end
+	local id1 = assert(p.session:requestPayout("Olga", 100))
+	untilReady(w, o, id1)
+	assert(o.session:confirm(id1))
+	flush(w)
+	-- Pia restarts with her rolled-back local store (no payout, no newer anchor).
+	local crashedStore = { accounts = { [GUILD] = { Pia = { entries = oldEntries } } } }
+	w.now = w.now + 30
+	local p2 = replaceSession(w, p, addSession(w, "Pia", { store = crashedStore }))
+	t.eq(p2.session:isDesynced(), false, "not known until officer answers HI")
+	p2.session:tick() -- sends HELLO + HI
+	flush(w)
+	runFor(w, 8) -- Olga answers HI with a targeted OSYNC for Pia
+	t.eq(p2.session:isDesynced(), true, "desynced after officer OSYNC")
+	t.eq(p2.session:game():status(), "desynced", "status reports desynced")
+	local res, code = p2.session:game():spin()
+	t.eq(res, nil, "spin blocked")
+	t.eq(code, "desynced", "spin refused with desynced")
+	-- A new grant is also refused immediately with BUYERR desynced.
+	local buyId = assert(o.session:grant("Pia", 50))
+	flush(w)
+	t.eq(find(o.session:purchases(), buyId).code, "desynced", "officer sees desynced immediately")
+	local warned = 0
+	for _, e in ipairs(p2.events) do
+		if e[1] == "notice" and e[2].kind == "desynced" then warned = warned + 1 end
+	end
+	t.eq(warned, 1, "one desynced notice")
+end)
+
+t.test("officer HI triggers catch-up OSYNC from an already-online officer", function()
+	local w, o, p = payWorld()
+	w.officers.Otto = true
+	-- Run past Olga's initial 20 s OSYNC.
+	runFor(w, 25)
+	-- Otto (second officer) logs in later without any anchors.
+	w.now = w.now + 10
+	local otto = addSession(w, "Otto")
+	t.eq(otto.session:anchor("Pia"), nil, "Otto starts with no anchors")
+	otto.session:tick() -- sends HELLO + HI
+	flush(w)
+	runFor(w, 5)
+	local a = otto.session:anchor("Pia")
+	t.ok(a ~= nil, "Otto received Pia's anchor via catch-up OSYNC")
+	t.eq(a.anchors, o.session:anchor("Pia").anchors, "matching anchor count")
+end)
+
+t.test("cross-officer BANK sync reaches other officers only", function()
+	local w = newWorld()
+	w.officers.Otto = true
+	local o = addSession(w, "Olga")
+	local otto = addSession(w, "Otto")
+	local p = addSession(w, "Pia")
+	t.eq(p.session:sendBank("dismiss", "Pia", 10000, 500000), nil, "member cannot send BANK")
+	assert(o.session:sendBank("dismiss", "Pia", 10000, 500000))
+	flush(w)
+	local gotOtto, gotOlga, gotPia = 0, 0, 0
+	for _, e in ipairs(otto.events) do
+		if e[1] == "bank" and e[2].action == "dismiss" and e[2].player == "Pia" and e[2].copper == 10000 then
+			gotOtto = gotOtto + 1
+		end
+	end
+	for _, e in ipairs(o.events) do
+		if e[1] == "bank" then gotOlga = gotOlga + 1 end
+	end
+	for _, e in ipairs(p.events) do
+		if e[1] == "bank" then gotPia = gotPia + 1 end
+	end
+	t.eq(gotOtto, 1, "second officer received BANK event")
+	t.eq(gotOlga, 0, "sender ignores own BANK echo")
+	t.eq(gotPia, 0, "member ignores BANK")
+end)
+
+t.test("diagnostics reports online, witness, version and account state", function()
+	local w, o, p = witnessWorld(LINE_W1, { "Tom" })
+	inject(w, "Uma", "HELLO", { version = "0.1.0", n = 0, head = "-", commit = string.rep("d", 32), reveal = "-" })
+	local d = p.session:diagnostics()
+	t.eq(d.guild, GUILD, "guild")
+	t.eq(d.me, "Pia", "me")
+	t.eq(d.officer, false, "member")
+	t.eq(d.hasSettings, true, "hasSettings")
+	t.eq(d.outdated, 1, "one player with another version")
+	t.ok(d.witnessCount >= 2, "at least two witnesses ready")
+	t.eq(d.broken, false, "not broken")
+	t.eq(d.desynced, false, "not desynced")
 end)

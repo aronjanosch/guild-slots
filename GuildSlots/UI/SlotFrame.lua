@@ -330,8 +330,8 @@ end
 -- What the window shows while idle in guild mode when the game cannot be played: message line,
 -- and title / text of the status panel over the reels.
 local STATUS_LINES = {
-	no_account = "ST_NO_ACCOUNT", broken = "ST_BROKEN", payout = "ST_PAYOUT", few_players = "ST_FEW_PLAYERS",
-	no_officer = "ST_NO_OFFICER",
+	no_account = "ST_NO_ACCOUNT", broken = "ST_BROKEN", desynced = "ST_DESYNCED", payout = "ST_PAYOUT",
+	few_players = "ST_FEW_PLAYERS", no_officer = "ST_NO_OFFICER",
 }
 
 -- The needed witness count of the shown account (game.settings.W).
@@ -380,8 +380,9 @@ end
 
 -- The short line for a code from spin() or gamble().
 local CODE_LINES = {
-	no_account = "ST_NO_ACCOUNT", broken = "ST_BROKEN", wait = "WAIT", send = "SEND_FAILED", payout = "ST_PAYOUT",
-	few_players = "ST_FEW_PLAYERS", no_officer = "ST_NO_OFFICER", collecting = "COLLECTING",
+	no_account = "ST_NO_ACCOUNT", broken = "ST_BROKEN", desynced = "ST_DESYNCED", wait = "WAIT",
+	send = "SEND_FAILED", payout = "ST_PAYOUT", few_players = "ST_FEW_PLAYERS", no_officer = "ST_NO_OFFICER",
+	collecting = "COLLECTING",
 }
 
 local function codeLine(code)
@@ -3054,6 +3055,32 @@ end
 ---------------------------------------------------------------------------------------------
 -- Slash commands and events
 
+local function printStatus()
+	local main = ns.Main
+	local version = main and main.version() or "?"
+	local s = main and main.session() or nil
+	if not s then
+		chat(string.format(L.STATUS_NO_GUILD, version))
+		return
+	end
+	local d = s:diagnostics()
+	local rank = ns.Roster and ns.Roster.rankIndex(d.me)
+	local roleText = d.officer and L.STATUS_OFFICER or L.STATUS_MEMBER
+	local rankText = rank ~= nil and tostring(rank) or "?"
+	local setText
+	if d.hasSettings and d.settings then
+		local mode = d.settings.L == 0 and L.MODE_OPEN or (d.settings.L == 1 and L.MODE_WITNESSED or L.MODE_LEVEL2)
+		setText = string.format(L.STATUS_SET_OK, mode, tostring(d.settings.T), tostring(d.settings.R), tostring(d.settings.X))
+	else
+		setText = L.STATUS_SET_NONE
+	end
+	chat(string.format(L.STATUS_LINE1, tostring(d.version), tostring(d.guild), roleText, rankText))
+	chat(string.format(L.STATUS_LINE2, setText))
+	chat(string.format(L.STATUS_LINE3, d.onlineCount, d.witnessCount, d.outdated, d.budget))
+	local accState = d.broken and L.STATUS_ACC_BROKEN or (d.desynced and L.STATUS_ACC_DESYNCED or L.STATUS_ACC_OK)
+	chat(string.format(L.STATUS_LINE4, fmt(d.balance), d.n, d.anchors, d.guildAnchors, accState))
+end
+
 local function slash(msg)
 	if ns.Roster then ns.Roster.refreshInfo() end -- a slash command is a hardware event
 	msg = string.lower(tostring(msg or "")):gsub("^%s+", ""):gsub("%s+$", "")
@@ -3131,6 +3158,8 @@ local function slash(msg)
 		if ns.MinimapButton then
 			chat(ns.MinimapButton.toggle() and L.MINIMAP_ON or L.MINIMAP_OFF)
 		end
+	elseif msg == "status" then
+		printStatus()
 	else
 		chat(L.HELP)
 	end

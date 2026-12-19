@@ -37,6 +37,10 @@ local KEEP_REQUESTS = 50
 local STEP_BUDGET = 150 -- entries verified per tick() unless env.stepBudget says otherwise
 local OSYNC_DELAY = 20 -- seconds after the first tick as an officer
 local OSYNC_MAX = 30
+local OSYNC_HI_DELAY = 5 -- seconds: targeted OSYNC reply on HI after 2..(1 + OSYNC_HI_DELAY)
+local OSYNC_HI_COOLDOWN = 30 -- seconds before sending another targeted OSYNC for the same player
+local OSYNC_OFFICER_COOLDOWN = 60 -- seconds before re-syncing anchors when another officer logs in
+local NOTICE_COOLDOWN = 30 -- seconds between repeated need_settings notices
 local WATCH_MAX = 100 -- purchases between others followed at once
 local KEEP_KEYS = 200 -- players whose last purchase key is kept for the ticker
 local TICKER_BIG, TICKER_HUGE, TICKER_LEGENDARY = 20, 50, 100 -- win / stake for the ticker levels
@@ -318,6 +322,12 @@ function Guild.new(env)
 		alertOut = {}, -- ALERT batches waiting for their delay: { reqId, player, due, until, rows }
 		witSent = {}, -- "player|kind|n|g" -> time the own WIT for that request went out
 		commitList = {}, -- name -> { commit, time } of the latest HELLO of every other sender
+		staleLines = {}, -- lineHash -> true, already warned that the cached guild info is stale
+		needSettingsAt = nil, -- last time the need_settings notice was raised
+		desyncNoticed = nil, -- "anchors|head" already warned as desynced
+		osyncTarget = {}, -- player -> { due, anchors } pending targeted OSYNC replies to HI
+		osyncSentAt = {}, -- player -> last time a targeted OSYNC went out for that player
+		officerOsyncAt = nil, -- last time a catch-up OSYNC was triggered by another officer's HI
 	}, Session)
 
 	local accounts = subtable(subtable(self.store, "accounts"), self.guild)
@@ -341,11 +351,68 @@ function Guild.new(env)
 
 	self.gameObj = setmetatable({ session = self, stake = nil }, Game)
 	self.gameObj:refresh()
+	self:checkDesync()
 	return self
 end
 
 function Session:hasAccount()
 	return self.state ~= nil and self.state.settings ~= nil
+end
+
+-- True when an officer-verified anchor for this player is ahead of the local account (e.g.
+-- after a client crash rolled back SavedVariables) or disagrees at the same anchor count.
+-- Spins and new purchases are blocked so the player does not accidentally fork their chain.
+function Session:isDesynced()
+	if self.broken or not self.state then
+		return false
+	end
+	local a = self:anchor(self.me)
+	if not a then
+		return false
+	end
+	if a.anchors > self.state.anchors then
+		return true
+	end
+	if a.anchors == self.state.anchors and a.anchors > 0
+		and self.state.anchorHead and self.state.anchorHead ~= a.head then
+		return true
+	end
+	return false
+end
+
+function Session:checkDesync()
+	if not self:isDesynced() then
+		return false
+	end
+	local a = self:anchor(self.me)
+	local key = a.anchors .. "|" .. tostring(a.head)
+	if self.desyncNoticed ~= key then
+		self.desyncNoticed = key
+		self.gameObj:refresh()
+		event(self, "notice", {
+			kind = "desynced", localAnchors = self.state.anchors, guildAnchors = a.anchors, by = a.by,
+		})
+		event(self, "account", { balance = self.state.balance })
+	end
+	return true
+end
+
+function Session:noticeNeedSettings(from)
+	local now = self.env.now()
+	if self.needSettingsAt and now - self.needSettingsAt < NOTICE_COOLDOWN then
+		return
+	end
+	self.needSettingsAt = now
+	event(self, "notice", { kind = "need_settings", from = from })
+end
+
+function Session:checkLineHash(sender, lineHash)
+	local line = self.env.line()
+	if not parsedLine(line) or Proto.lineHash(line) == lineHash or self.staleLines[lineHash] then
+		return
+	end
+	self.staleLines[lineHash] = true
+	event(self, "notice", { kind = "settings_stale", from = sender, lineHash = lineHash })
 end
 
 -- Applies an entry to the account and stores its text form. Returns info or nil, code.
@@ -511,9 +578,16 @@ function Session:onBuy1(sender, msg)
 		if not code and self.broken then
 			code = "broken"
 		end
+		if not code and self:isDesynced() then
+			code = "desynced"
+		end
 	end
 	self.open[#self.open + 1] = p
 	if code then
+		self:send("BUYERR", { buyId = p.buyId, reason = code })
+		if code == "no_settings" then
+			self:noticeNeedSettings(sender)
+		end
 		return self:finish(p, "failed", code)
 	end
 	p.nonce = env.randomHex(32)
@@ -972,7 +1046,11 @@ function Session:answerRequest(sender, msg, kind)
 			return
 		end
 		local settings = parsedLine(env.line())
-		if not settings or not Engine.drawn(Engine.lot(self.me, sender, kind, msg.n, g), A, settings.Z) then
+		if not settings then
+			self:noticeNeedSettings(nil)
+			return
+		end
+		if not Engine.drawn(Engine.lot(self.me, sender, kind, msg.n, g), A, settings.Z) then
 			return
 		end
 	end
@@ -1923,23 +2001,29 @@ function Session:requests()
 	return list
 end
 
--- OSYNC: the newest own anchors, once, 20 s after the first tick as an officer.
+-- OSYNC: the newest known anchors, once, 20 s after the first tick as an officer, plus targeted
+-- single-player replies when a returning player sends HI (crash-desync detection) and a catch-up
+-- batch when another officer logs in.
 function Session:osync()
 	local env, now = self.env, self.env.now()
+	if not env.isOfficer(self.me) then
+		return
+	end
 	if not self.osyncQueue then
-		if not env.isOfficer(self.me) then
-			return
-		end
 		self.officerSince = self.officerSince or now
 		if now - self.officerSince < OSYNC_DELAY then
+			self:pumpOsyncTargets(now)
 			return
 		end
 		local queue = {}
 		local list = self.store.anchors and self.store.anchors[self.guild]
 		if type(list) == "table" then
 			for player, a in pairs(list) do
-				if type(a) == "table" and a.by == self.me then
-					queue[#queue + 1] = { player = player, anchors = a.anchors, head = a.head, time = a.time }
+				if type(a) == "table" and type(a.anchors) == "number" and type(a.head) == "string" then
+					queue[#queue + 1] = {
+						player = player, anchors = a.anchors, head = a.head, time = a.time or 0,
+						own = a.by == self.me,
+					}
 				end
 			end
 		end
@@ -1947,10 +2031,16 @@ function Session:osync()
 			if a.time ~= b.time then
 				return a.time > b.time
 			end
+			if a.own ~= b.own then
+				return a.own
+			end
 			return a.player < b.player
 		end)
 		while #queue > OSYNC_MAX do
 			table.remove(queue)
+		end
+		for _, item in ipairs(queue) do
+			item.own = nil
 		end
 		self.osyncQueue = queue
 	end
@@ -1965,6 +2055,33 @@ function Session:osync()
 		end
 		table.remove(queue, 1)
 	end
+	self:pumpOsyncTargets(now)
+end
+
+function Session:pumpOsyncTargets(now)
+	local env = self.env
+	for player, t in pairs(self.osyncTarget) do
+		if now >= t.due then
+			if env.budget() < SPIN_BUDGET then
+				return
+			end
+			self.osyncTarget[player] = nil
+			local a = self:anchor(player)
+			if a then
+				if self:send("OSYNC", { player = player, anchors = a.anchors, head = a.head, time = a.time }) then
+					self.osyncSentAt[player] = now
+				end
+			end
+		end
+	end
+end
+
+-- Cross-officer bank book sync: broadcast that a guild bank deposit was granted or dismissed.
+function Session:sendBank(action, player, copper, hour)
+	if not self.env.isOfficer(self.me) then
+		return nil, "not_officer"
+	end
+	return self:send("BANK", { action = action, player = player, copper = copper, hour = hour })
 end
 
 -- Requests heard from others ------------------------------------------------------------------
@@ -2649,9 +2766,28 @@ function Session:helloNow(now)
 end
 
 -- A HI from another sender: answer with a HELLO after 1..8 s (docs/guild-spec.md, Presence).
-function Session:onHi()
+-- Officers also schedule a targeted OSYNC for the returning player (so a crash-rolled-back client
+-- detects its desync right away) and a catch-up OSYNC when another officer arrives.
+function Session:onHi(sender)
 	local env = self.env
 	local now = env.now()
+	if env.isOfficer(self.me) and sender then
+		local a = self:anchor(sender)
+		if a and not self.osyncTarget[sender]
+			and (not self.osyncSentAt[sender] or now - self.osyncSentAt[sender] >= OSYNC_HI_COOLDOWN) then
+			local delay = 2 + (tonumber(env.randomHex(4), 16) or 0) % OSYNC_HI_DELAY
+			self.osyncTarget[sender] = { due = now + delay, anchors = a.anchors }
+		end
+		if env.isOfficer(sender) then
+			event(self, "officer_hi", { name = sender })
+			if self.osyncQueue ~= nil
+				and (not self.officerOsyncAt or now - self.officerOsyncAt >= OSYNC_OFFICER_COOLDOWN) then
+				self.officerOsyncAt = now
+				self.osyncQueue = nil
+				self.officerSince = now - OSYNC_DELAY + 2
+			end
+		end
+	end
 	if env.budget() < SPIN_BUDGET or self.helloAt then
 		return
 	end
@@ -2715,9 +2851,14 @@ function Session:onMessage(sender, text)
 
 	if kind == "BUY1" then
 		if not env.isOfficer(sender) then
+			-- Fresh install without cached guild info: cannot verify officer yet, warn the player.
+			if msg.player == self.me and not parsedLine(env.line()) then
+				self:noticeNeedSettings(sender)
+			end
 			return
 		end
 		self:alive(sender)
+		self:checkLineHash(sender, msg.lineHash)
 		self:watchBuy1(sender, msg)
 		if msg.player == self.me and not self:knownBuyId(msg.buyId, "player") then
 			self:onBuy1(sender, msg)
@@ -2745,6 +2886,13 @@ function Session:onMessage(sender, text)
 		if p then
 			self:onBuy3(sender, msg, p)
 		end
+	elseif kind == "BUYERR" then
+		local p = self:findOpen(msg.buyId, "officer")
+		if not p or p.status ~= "wait_nonce" or sender ~= p.player then
+			return
+		end
+		self:alive(sender)
+		self:finish(p, "failed", msg.reason)
 	elseif kind == "HELLO" then
 		self:alive(sender, msg.version)
 		self:hear(sender, msg.n, msg.head)
@@ -2760,7 +2908,7 @@ function Session:onMessage(sender, text)
 	elseif kind == "HI" then
 		self:alive(sender)
 		if sender ~= self.me then
-			self:onHi()
+			self:onHi(sender)
 		end
 	elseif kind == "SPIN" then
 		self:alive(sender)
@@ -2811,6 +2959,7 @@ function Session:onMessage(sender, text)
 		self:followQueue(msg.player, { k = "pay", msg = msg, officer = sender, count = count }, true)
 		if msg.player == self.me then
 			self:onPay(sender, msg)
+			self:checkDesync()
 		end
 	elseif kind == "ALERT" then
 		self:alive(sender)
@@ -2828,7 +2977,24 @@ function Session:onMessage(sender, text)
 			return
 		end
 		self:alive(sender)
+		local pending = self.osyncTarget[msg.player]
+		if pending and msg.anchors >= pending.anchors then
+			self.osyncTarget[msg.player] = nil
+		end
 		self:storeAnchor(msg.player, { anchors = msg.anchors, head = msg.head, time = msg.time, by = sender })
+		if msg.player == self.me then
+			self:checkDesync()
+		end
+	elseif kind == "BANK" then
+		if not env.isOfficer(sender) then
+			return
+		end
+		self:alive(sender)
+		if sender ~= self.me and env.isOfficer(self.me) then
+			event(self, "bank", {
+				officer = sender, action = msg.action, player = msg.player, copper = msg.copper, hour = msg.hour,
+			})
+		end
 	end
 end
 
@@ -2885,6 +3051,44 @@ function Session:game()
 	return self.gameObj
 end
 
+-- Compact health snapshot for /gs status diagnostics.
+function Session:diagnostics()
+	local env = self.env
+	local line = env.line()
+	local s = parsedLine(line) and Settings.parse(line) or nil
+	local online = self:online()
+	local witnesses, outdated = 0, 0
+	for _, o in ipairs(online) do
+		if o.name ~= self.me and self:liveCommit(o.name) then
+			witnesses = witnesses + 1
+		end
+		if o.version and type(env.version) == "string" and o.version ~= env.version then
+			outdated = outdated + 1
+		end
+	end
+	local a = self:anchor(self.me)
+	return {
+		guild = self.guild,
+		me = self.me,
+		version = env.version,
+		officer = env.isOfficer(self.me) and true or false,
+		hasSettings = s ~= nil,
+		settings = s,
+		onlineCount = #online,
+		witnessCount = witnesses,
+		outdated = outdated,
+		balance = self.state and self.state.balance or 0,
+		n = self.state and self.state.n or 0,
+		count = self.state and self.state.count or 0,
+		anchors = self.state and self.state.anchors or 0,
+		guildAnchors = a and a.anchors or 0,
+		broken = self.broken == true,
+		desynced = self:isDesynced(),
+		payoutOpen = self:payoutOpen(),
+		budget = env.budget(),
+	}
+end
+
 -- Game ---------------------------------------------------------------------------------------
 -- Same shape as Solo (Game/Solo.lua), backed by the ledger. At level 1 and 2 spin() and gamble()
 -- return a `wait` table and the result arrives as the `result` event (docs/witness-spec.md section 3).
@@ -2938,6 +3142,9 @@ function Game:status()
 	if s.broken then
 		return "broken"
 	end
+	if s:isDesynced() then
+		return "desynced"
+	end
 	if s:payoutOpen() then
 		return "payout"
 	end
@@ -2962,6 +3169,9 @@ function Game:ready()
 	local s = self.session
 	if s.broken then
 		return nil, "broken"
+	end
+	if s:isDesynced() then
+		return nil, "desynced"
 	end
 	if s:payoutOpen() then
 		return nil, "payout"

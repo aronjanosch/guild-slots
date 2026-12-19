@@ -129,13 +129,25 @@ end
 ---------------------------------------------------------------------------------------------
 -- Handling
 
+local function broadcast(action, dep)
+	local s = session()
+	if s and type(s.sendBank) == "function" and type(dep) == "table" then
+		pcall(s.sendBank, s, action, dep.name, dep.copper, dep.hour)
+	end
+end
+
 -- The officer granted tokens for a deposit (buyId of the purchase) or dismissed it (nil).
+-- Dismissals are shared with other online officers right away; grants are shared once the
+-- purchase succeeds (so a failed or timed-out grant does not hide the deposit for others).
 function Bank.handle(dep, buyId)
 	local b, now = store(false), serverTime()
 	if not b or not now or type(dep) ~= "table" then
 		return false
 	end
 	BankBook.handle(b, dep, now, buyId)
+	if not buyId then
+		broadcast("dismiss", dep)
+	end
 	fire()
 	return true
 end
@@ -152,6 +164,7 @@ function Bank.dismissAll(deps)
 	end
 	for _, d in ipairs(deps) do
 		BankBook.handle(b, d, now)
+		broadcast("dismiss", d)
 	end
 	fire()
 	return #deps
@@ -191,12 +204,37 @@ local function onPurchase(data)
 		return
 	end
 	if data.status == "done" then
-		BankBook.settle(b, data.buyId)
+		local ok, rec = BankBook.settle(b, data.buyId)
+		if ok and rec then
+			broadcast("grant", rec)
+		end
 	elseif data.status == "failed" or data.status == "timeout" then
 		if BankBook.release(b, data.buyId) then
 			fire()
 		end
 	end
+end
+
+-- Another officer granted or dismissed a deposit: record it locally so it does not stay open
+-- for a second grant on this client.
+local function onRemoteBank(data)
+	if not officer() or type(data) ~= "table" then
+		return
+	end
+	local now = serverTime()
+	if not now then
+		return
+	end
+	local b = store(true)
+	if not b then
+		return
+	end
+	local rec = BankBook.handle(b, { name = data.player, copper = data.copper, hour = data.hour }, now)
+	if rec then
+		rec.remote = true
+	end
+	BankBook.prune(b, now)
+	fire()
 end
 
 ---------------------------------------------------------------------------------------------
@@ -334,6 +372,8 @@ events:SetScript("OnEvent", function(_, event, arg1)
 			ns.Main.subscribe(function(name, data)
 				if name == "purchase" then
 					onPurchase(data)
+				elseif name == "bank" then
+					onRemoteBank(data)
 				end
 			end)
 		end

@@ -355,8 +355,10 @@ function Ledger.apply(state, entry)
 	end
 	if entry.type == "B" then
 		state.buyIds[entry.buyId] = true
+		state.anchorHead = sub(head, 1, 32)
 	elseif entry.type == "P" then
 		state.payIds[entry.payId] = true
+		state.anchorHead = sub(head, 1, 32)
 	end
 	state.head = head
 	state.count = state.count + 1

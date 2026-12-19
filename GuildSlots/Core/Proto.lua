@@ -60,6 +60,9 @@ end
 -- ALERT codes (docs/follow-spec.md section 4).
 local ALERT_CODES = { rewritten = true, bad_entry = true, bad_res = true, omitted = true, bad_value = true }
 
+-- BUYERR reasons (player immediately tells the officer why a BUY1 failed instead of timing out).
+local BUYERR_REASONS = { no_settings = true, settings_differ = true, busy = true, broken = true, desynced = true }
+
 local TYPES = {
 	HI = {}, -- "I just arrived": asks the others for a HELLO
 	HELLO = {
@@ -87,6 +90,10 @@ local TYPES = {
 	BUY3 = {
 		field("buyId", hex(16)),
 		field("seed", hex(32)),
+	},
+	BUYERR = {
+		field("buyId", hex(16)),
+		field("reason", function(v) return BUYERR_REASONS[v] == true end),
 	},
 	SPIN = {
 		field("n", int(1, MAX_SPIN)),
@@ -179,6 +186,12 @@ local TYPES = {
 		field("n", int(0, MAX_SPIN)),
 		field("g", int(0, 5)),
 		field("time", int(0, MAX_INT)),
+	},
+	BANK = {
+		field("action", function(v) return v == "grant" or v == "dismiss" end),
+		field("player", validName),
+		field("copper", int(1, MAX_INT)),
+		field("hour", int(0, MAX_SPIN)),
 	},
 }
 

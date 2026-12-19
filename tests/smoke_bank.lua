@@ -275,6 +275,16 @@ local function officerFlow(locale, unknown)
 	env.pump(20)
 	env.openBank()
 	assert(ns.Bank.openCount() == 1, "open again after the reload")
+	-- A member (Bob Jones, rank 4) cannot dismiss deposits via BANK sync; a second officer can.
+	local openDep = ns.Bank.deposits()[1]
+	local bankMsg = assert(ns.Proto.encode("BANK", {
+		action = "dismiss", player = openDep.name, copper = openDep.copper, hour = openDep.hour,
+	}))
+	stub.fire("CHAT_MSG_ADDON", ns.Proto.PREFIX, bankMsg, "GUILD", "Bob Jones")
+	assert(ns.Bank.openCount() == 1, "member BANK sync ignored")
+	stub.roster[#stub.roster + 1] = { name = "Otto Officer", rankIndex = 1, online = true }
+	stub.fire("CHAT_MSG_ADDON", ns.Proto.PREFIX, bankMsg, "GUILD", "Otto Officer")
+	assert(ns.Bank.openCount() == 0, "cleared by second officer's BANK sync")
 	assert(#stub.blocked == 0, "protected call outside a hardware event: " .. tostring(stub.blocked[1]))
 	unknownMethods(stub, unknown)
 end

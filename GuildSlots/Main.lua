@@ -10,11 +10,13 @@ local Main = {}
 ns.Main = Main
 
 local TICK = 0.25 -- seconds between session:tick() calls
+local LOGIN_HINT_DELAY = 4 -- seconds after login before reminding a fresh guild user to load settings
 local FALLBACK_VERSION = "0.3.0"
 
 local session, env -- current session and its env (nil when not in a guild)
 local listeners = {}
 local started = false
+local loginHintDone = false
 
 local function db()
 	if type(GuildSlotsDB) ~= "table" then
@@ -86,10 +88,23 @@ function Main.setSelfTest(on)
 end
 
 local function onEvent(name, data)
-	if name == "notice" and type(data) == "table" and data.kind == "update" then
-		chat(string.format(L.UPDATE_NOTICE, tostring(data.version)))
-	elseif name == "notice" and type(data) == "table" and data.kind == "witness_cheat" then
-		chat(string.format(L.WITNESS_CHEAT, tostring(data.name or data.witness or data.from)))
+	if name == "notice" and type(data) == "table" then
+		if data.kind == "update" then
+			chat(string.format(L.UPDATE_NOTICE, tostring(data.version)))
+		elseif data.kind == "witness_cheat" then
+			chat(string.format(L.WITNESS_CHEAT, tostring(data.name or data.witness or data.from)))
+		elseif data.kind == "need_settings" then
+			loginHintDone = true
+			if data.from then
+				chat(string.format(L.NOTICE_NEED_SETTINGS_BUY, tostring(data.from)))
+			else
+				chat(L.NOTICE_NEED_SETTINGS)
+			end
+		elseif data.kind == "settings_stale" then
+			chat(L.NOTICE_SETTINGS_STALE)
+		elseif data.kind == "desynced" then
+			chat("|cffff5555" .. L.NOTICE_DESYNCED .. "|r")
+		end
 	end
 	dispatch(name, data)
 end
@@ -181,9 +196,19 @@ local function start()
 		dispatch("roster")
 	end)
 	local ticker = CreateFrame("Frame")
-	local acc = 0
+	local acc, hintAcc = 0, 0
 	ticker:SetScript("OnUpdate", function(_, elapsed)
-		acc = acc + (tonumber(elapsed) or 0)
+		local dt = tonumber(elapsed) or 0
+		if not loginHintDone then
+			hintAcc = hintAcc + dt
+			if hintAcc >= LOGIN_HINT_DELAY then
+				loginHintDone = true
+				if inGuild() and Roster.guild() and not Roster.line() then
+					chat(L.NOTICE_NEED_SETTINGS)
+				end
+			end
+		end
+		acc = acc + dt
 		if acc < TICK then
 			return
 		end

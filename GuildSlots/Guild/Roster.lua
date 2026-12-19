@@ -38,7 +38,17 @@ end
 local function savedInfo()
 	local db = type(GuildSlotsDB) == "table" and GuildSlotsDB or nil
 	local saved = db and db.info
-	if type(saved) == "table" and type(saved.text) == "string" and saved.guild == guildName() then
+	if type(saved) ~= "table" then
+		return nil
+	end
+	local guild = guildName()
+	if not guild then
+		return nil
+	end
+	if type(saved.byGuild) == "table" and type(saved.byGuild[guild]) == "string" then
+		return saved.byGuild[guild]
+	end
+	if type(saved.text) == "string" and saved.guild == guild then
 		return saved.text
 	end
 end
@@ -75,7 +85,14 @@ function Roster.refreshInfo()
 	if type(GuildSlotsDB) ~= "table" then
 		GuildSlotsDB = {}
 	end
-	GuildSlotsDB.info = { guild = guild, text = text }
+	local byGuild = type(GuildSlotsDB.info) == "table" and type(GuildSlotsDB.info.byGuild) == "table"
+		and GuildSlotsDB.info.byGuild or {}
+	if type(GuildSlotsDB.info) == "table" and type(GuildSlotsDB.info.guild) == "string"
+		and type(GuildSlotsDB.info.text) == "string" and byGuild[GuildSlotsDB.info.guild] == nil then
+		byGuild[GuildSlotsDB.info.guild] = GuildSlotsDB.info.text
+	end
+	byGuild[guild] = text
+	GuildSlotsDB.info = { guild = guild, text = text, byGuild = byGuild }
 	if text ~= before then
 		fire()
 	end
@@ -133,21 +150,26 @@ function Roster.members()
 	return list
 end
 
-function Roster.isOfficer(name)
+function Roster.rankIndex(name)
 	name = cutRealm(name)
 	if not name then
-		return false
+		return nil
 	end
+	for _, m in ipairs(Roster.members()) do
+		if m.name == name and type(m.rankIndex) == "number" then
+			return m.rankIndex
+		end
+	end
+	return nil
+end
+
+function Roster.isOfficer(name)
 	local s = Roster.settings()
 	if not s then
 		return false
 	end
-	for _, m in ipairs(Roster.members()) do
-		if m.name == name then
-			return type(m.rankIndex) == "number" and m.rankIndex <= s.R
-		end
-	end
-	return false
+	local rank = Roster.rankIndex(name)
+	return rank ~= nil and rank <= s.R
 end
 
 function Roster.serverTime()

@@ -169,6 +169,14 @@ stub.combat = true
 stub.asUser(function() eq(Roster.refreshInfo(), false, "no read in combat") end)
 stub.combat = false
 eq(GuildSlotsDB.info.text:find("GSLOTS1;L=0;R=1", 1, true) ~= nil, true, "copy saved for the next login")
+eq(Roster.rankIndex("Alice Smith"), 0, "rankIndex GM")
+eq(Roster.rankIndex("Carol Day"), 2, "rankIndex member")
+-- Per-guild info persistence: switching guilds keeps the earlier guild's settings.
+stub.guildName = "Second Guild"
+setInfo("GSLOTS1;L=1;W=2;R=0")
+eq(Roster.line(), "GSLOTS1;L=1;W=2;R=0", "second guild line")
+stub.guildName = "Test Guild"
+eq(Roster.line(), "GSLOTS1;L=0;R=1", "first guild line still cached after switching back")
 setInfo("GSLOTS1;R=banana")
 eq(Roster.isOfficer("Alice Smith"), false, "invalid settings: nobody")
 
